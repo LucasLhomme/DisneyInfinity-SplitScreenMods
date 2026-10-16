@@ -38,3 +38,11 @@ and what each field of `report()` means.
 ## License
 
 GPLv3, matching CrabeLoader — see [LICENSE](LICENSE).
+
+---
+
+## Support & Sponsor
+
+If you find this project helpful and want to support ongoing tools and mods:
+
+? **[Buy Me a Coffee](https://buymeacoffee.com/crabecrabe)** (uymeacoffee.com/crabecrabe)
