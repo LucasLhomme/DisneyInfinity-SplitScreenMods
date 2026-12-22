@@ -1,0 +1,29 @@
+# Build outputs
+native/build/
+build/
+out/
+*.asi
+*.dll
+*.lib
+*.exp
+*.pdb
+*.obj
+*.ilk
+
+# IDE / editor files
+.vs/
+.vscode/
+*.user
+*.suo
+*.vcxproj.user
+
+# Logs and local artifacts
+*.log
+__pycache__/
+*.pyc
+crabe_remote_cmd.txt
+steam_appid.txt
+
+# OS clutter
+Thumbs.db
+.DS_Store

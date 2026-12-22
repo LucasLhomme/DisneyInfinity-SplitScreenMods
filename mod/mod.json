@@ -1,0 +1,8 @@
+{
+  "name": "splitscreen",
+  "version": "1.0.0",
+  "minLoaderVersion": "1.2.0",
+  "author": "Lucas Lhomme",
+  "description": "Local 2-player split screen: a second pad presses Start to join, and each player picks a character in the virtual reader.",
+  "entry": "main.lua"
+}
