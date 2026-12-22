@@ -140,7 +140,7 @@ jobs:
 
       - name: Publish new version to Nexus Mods
         if: steps.meta.outputs.dry_run != 'true'
-        uses: Nexus-Mods/upload-action@v1
+        uses: Nexus-Mods/upload-action@v1.0.0-beta.11
         with:
           api_key: ${{ secrets.NEXUSMODS_API_KEY }}
           mod_id: ${{ vars.NEXUSMODS_MOD_ID }}

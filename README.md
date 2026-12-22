@@ -51,7 +51,7 @@ The workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) ru
 2. Builds `splitscreen.asi` (Win32 Release via CMake).
 3. Packages `mods/splitscreen/` (`splitscreen.asi`, `main.lua`, `mod.json`) + `README.md` + `LICENSE` into `Splitscreen-<tag>.zip` with `SHA256SUMS.txt`.
 4. Attaches the archive and checksums to the GitHub Release.
-5. Publishes the new file version to Nexus Mods via `Nexus-Mods/upload-action@v1` (archiving the previous version and updating the mod page version).
+5. Publishes the new file version to Nexus Mods via `Nexus-Mods/upload-action@v1.0.0-beta.11` (archiving the previous version and updating the mod page version).
 
 ### Required GitHub configuration
 
