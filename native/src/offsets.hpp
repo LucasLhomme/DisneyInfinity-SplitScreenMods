@@ -33,6 +33,10 @@ namespace splitscreen {
         inline constexpr std::uintptr_t kIsPlayerDropInEnabled = 0xFA40A0u;
         inline constexpr std::uintptr_t kSetSplitScreenVertical = 0xF773C0u;
         inline constexpr std::uintptr_t kPrimaryLocalPlayerId = 0xF80740u;
+        inline constexpr std::uintptr_t kFlashGetTranslation = 0x3F5270u;
+        inline constexpr std::uintptr_t kTranslatorTranslate = 0x2952D0u;
+        inline constexpr std::uintptr_t kTranslator = 0x1E02324u;
+        inline constexpr std::uintptr_t kGloballyReturnKeyIfMissing = 0x1E01DC9u;
         inline constexpr std::uintptr_t kKeyWatcherValue = 0xFB2CF0u;
         inline constexpr std::uintptr_t kPointerWatcherValue = 0xFBE5F0u;
         inline constexpr std::uintptr_t kXInputGetStateIat = 0x16E3488u;
@@ -41,8 +45,10 @@ namespace splitscreen {
         // Verified vtable / struct offsets.
         inline constexpr std::size_t kLoopHandleAddingRuntimePlayer = 0xACu;
         inline constexpr std::size_t kInputControllerCount = 0x70u;
+        inline constexpr std::size_t kInputGetController = 0x74u;
         inline constexpr std::size_t kInputIsControllerLocked = 0x88u;
         inline constexpr std::size_t kInputUnlockedController = 0x98u;
+        inline constexpr std::size_t kInputUsedPrimaryControllerLast = 0xB4u;
         inline constexpr std::size_t kControllerDeviceName = 0x08u;
         inline constexpr std::size_t kControllerConnected = 0x10u;
         inline constexpr std::size_t kControllerButtonReleased = 0x1Cu;

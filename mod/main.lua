@@ -1,10 +1,16 @@
 local G = getfenv(0)
-local P2_ANTENNA, P2_OWNER = 1, 1
+local P2_ANTENNA, P2_OWNER = 1, 0
 local FRANCHISES = { "starwars", "marvel", "disney", "custom" }
 
 local p1Sku, p2Sku, p1PendingSku, p2PendingSku, vrPlayer, patched
+local patchedController = {}
+local patchedBuild = {}
+local patchedGridChar
 local origGetCurrentCharacter, origSetCurrentCharacter, origActivateChanges
 local wrappedGet, wrappedSet, wrappedActivate
+local buildCallDepthP2 = 0
+local wrappedToggleState, wrappedBtnDown, wrappedBtnUp, wrappedBtnQueue
+local origToggleState, origBtnDown, origBtnUp, origBtnQueue
 local lastSplit = false
 local routePad0 = false
 local padCount = 0
@@ -172,9 +178,143 @@ local function patchVirtualReaderGlobals()
     end
 end
 
+local CONTROLLER_SCREENS = {
+    "Screen",
+    "VirtualReaderPC_Loadout",
+    "VirtualReaderPC_Tabs",
+    "VirtualReaderPC_GridCharacter",
+    "VirtualReaderPC_GridHexCoin",
+    "VirtualReaderPC_GridRoundCoin",
+    "VirtualReaderPC_CharacterInspect",
+    "RibbonToyBox",
+    "SplineEditor",
+    "CustomizeBase",
+}
+
+local BUILD_SCREENS = {
+    "RibbonToyBox",
+    "SplineEditor",
+    "CustomizeBase",
+}
+
+local BUILD_METHODS = {
+    "onEnter",
+    "onExit",
+    "ButtonDown",
+    "ButtonUp",
+    "ButtonQueue",
+}
+
+-- Prevents Player 2's Toy Box editor screens from driving ToyboxController_*, which is hardcoded to Player 1 on PC.
+local function patchToyBoxBuild()
+    local function wrapGlobal(name, orig, wrapped)
+        local cur = rawget(G, name)
+        if type(cur) == "function" and cur ~= wrapped then
+            orig = cur
+            wrapped = function(...)
+                if buildCallDepthP2 > 0 then
+                    return
+                end
+                return orig(...)
+            end
+            G[name] = wrapped
+        end
+        return orig, wrapped
+    end
+
+    origToggleState, wrappedToggleState = wrapGlobal("ToyboxController_ToggleState", origToggleState, wrappedToggleState)
+    origBtnDown, wrappedBtnDown = wrapGlobal("ToyboxController_ButtonDown", origBtnDown, wrappedBtnDown)
+    origBtnUp, wrappedBtnUp = wrapGlobal("ToyboxController_ButtonUp", origBtnUp, wrappedBtnUp)
+    origBtnQueue, wrappedBtnQueue = wrapGlobal("ToyboxController_ButtonQueue", origBtnQueue, wrappedBtnQueue)
+
+    for i = 1, #BUILD_SCREENS do
+        local cls = rawget(G, BUILD_SCREENS[i])
+        if type(cls) == "table" and not patchedBuild[cls] then
+            patchedBuild[cls] = true
+            for j = 1, #BUILD_METHODS do
+                local methodName = BUILD_METHODS[j]
+                local origMethod = cls[methodName]
+                if type(origMethod) == "function" then
+                    cls[methodName] = function(self, ...)
+                        local isP2 = self and self.InstanceData and tonumber(self.InstanceData.playerNum) == 1
+                        if not isP2 then
+                            return origMethod(self, ...)
+                        end
+                        buildCallDepthP2 = buildCallDepthP2 + 1
+                        local ok, res = pcall(origMethod, self, ...)
+                        buildCallDepthP2 = buildCallDepthP2 - 1
+                        if not ok then
+                            error(res, 0)
+                        end
+                        return res
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Forces controller input mode for Player 2 UI screens (P2 never uses keyboard/mouse, even if P1 did).
+local function patchControllerMode()
+    for i = 1, #CONTROLLER_SCREENS do
+        local name = CONTROLLER_SCREENS[i]
+        local cls = rawget(G, name)
+        if type(cls) == "table" and not patchedController[cls] and type(cls.GetControllerBeingUsed) == "function" then
+            -- Only override directly on Screen or classes that define their own GetControllerBeingUsed.
+            if name == "Screen" or rawget(cls, "GetControllerBeingUsed") ~= nil then
+                patchedController[cls] = true
+                local orig = cls.GetControllerBeingUsed
+                cls.GetControllerBeingUsed = function(self)
+                    if self.InstanceData and tonumber(self.InstanceData.playerNum) == 1 then
+                        return true
+                    end
+                    return orig(self)
+                end
+            end
+        end
+    end
+
+    local grid = rawget(G, "VirtualReaderPC_GridCharacter")
+    if type(grid) == "table" and grid ~= patchedGridChar and type(grid.onKeyDown) == "function" then
+        patchedGridChar = grid
+        local origKeyDown = grid.onKeyDown
+        grid.onKeyDown = function(self, t)
+            local isP2 = self.InstanceData and tonumber(self.InstanceData.playerNum) == 1
+            local keyMap = rawget(G, "KeyMap")
+            if isP2 and t and keyMap and t.action == keyMap.GN_LST_SELECT
+                and self.movieLoadedAndFocused
+                and self.IsTypingFilter == false
+                and self.bSelectingFilterCategories == false
+                and self.bIsFilterPanelOpen ~= true
+                and self.bIsSortPanelOpen ~= true
+                and self.bIsMainGridInactive ~= true
+            then
+                local option = self:CallFlashFunction("_root.GetCurrentElement", self:GetCurrentGrid())
+                if option ~= nil and option ~= "" then
+                    self.selectedCharacter = option
+                end
+                local id = tonumber(self.selectedCharacter)
+                local locked = id and self:GetItemData(id, "locked")
+                local sku = id and self:GetItemData(id, "skuId")
+                log("VR grid A (P2): opt=" .. tostring(option) .. " locked=" .. tostring(locked) .. " sku=" .. tostring(sku))
+                -- Bypass lock/upsell check for P2 even if the grid class loaded before CrabeLoader's unlock tick.
+                if locked and sku then
+                    G.VirtualReaderPC_SetCurrentCharacter(sku)
+                    self:ExitScreen()
+                    self:ReturnToLoadout()
+                    return
+                end
+            end
+            return origKeyDown(self, t)
+        end
+    end
+end
+
 -- Routes the virtual reader opened by Player 2 to antenna 1 and keeps Player 1's pick intact.
 local function patchLoadout()
     patchVirtualReaderGlobals()
+    patchControllerMode()
+    patchToyBoxBuild()
     local L = rawget(G, "VirtualReaderPC_Loadout")
     if type(L) ~= "table" or L == patched then return end
     patched = L
@@ -388,6 +528,8 @@ end)
 
 registerMenu()
 patchVirtualReaderGlobals()
+patchControllerMode()
+patchToyBoxBuild()
 
 Game.onTick(function()
     patchLoadout()

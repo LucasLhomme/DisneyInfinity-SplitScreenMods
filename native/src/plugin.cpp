@@ -41,6 +41,38 @@ namespace splitscreen {
         using GetScreenFn = void*(__thiscall*)(void* frontendLayer, int handle);
         using MapPositionToLayoutFn = void(__thiscall*)(void* screen, const float* screenPos, float* viewportPos,
                                                         const int* screenHandle);
+        using FlashGetTranslationFn = const char*(__cdecl*)(const char* const* originalKey,
+                                                            const char* const* mainKey,
+                                                            const char* const* ctrlKey,
+                                                            bool hasCtrlKey, int playerId);
+        using TranslatorTranslateFn = const char*(__thiscall*)(void* translator, const char* key,
+                                                               bool returnKeyIfMissing, bool isAltController);
+
+        /// @brief Restores a plain flag byte on scope exit.
+        class ScopedFlagReset final {
+        public:
+            explicit ScopedFlagReset(bool* flag) noexcept
+                : _flag(flag), _previous(flag ? *flag : false)
+            {
+                if (_flag)
+                    *_flag = false;
+            }
+
+            ~ScopedFlagReset() noexcept
+            {
+                if (_flag)
+                    *_flag = _previous;
+            }
+
+            ScopedFlagReset(const ScopedFlagReset&) = delete;
+            ScopedFlagReset& operator=(const ScopedFlagReset&) = delete;
+            ScopedFlagReset(ScopedFlagReset&&) = delete;
+            ScopedFlagReset& operator=(ScopedFlagReset&&) = delete;
+
+        private:
+            bool* _flag = nullptr;
+            bool _previous = false;
+        };
 
         /// @brief Plain POD payload passed through CrabeLoader's SEH guardedCall boundary.
         struct TickResult {
@@ -83,6 +115,7 @@ namespace splitscreen {
         WatcherValueFn g_keyWatcherOriginal = nullptr;
         WatcherValueFn g_pointerWatcherOriginal = nullptr;
         MapPositionToLayoutFn g_mapPositionOriginal = nullptr;
+        FlashGetTranslationFn g_flashGetTranslationOriginal = nullptr;
 
     } // namespace
 
@@ -136,6 +169,14 @@ namespace splitscreen {
                     "Could not hook Screen::MapPositionToLayout; VirtualReader stays offset in splitscreen.");
             }
 
+            if (!_hooks.install(atRva<void*>(_base, offsets::kFlashGetTranslation),
+                                reinterpret_cast<void*>(&flashGetTranslationDetour),
+                                reinterpret_cast<void**>(&g_flashGetTranslationOriginal),
+                                "Flash::FlashToDevon::GetTranslation")) {
+                log(CRABE_LOG_WARNING,
+                    "Could not hook FlashToDevon::GetTranslation; P2 glyphs follow the last global input device.");
+            }
+
             auto statePatch = IatPatch::install(atRva<void**>(_base, offsets::kXInputGetStateIat),
                                                 reinterpret_cast<void*>(&getStateDetour));
             auto capsPatch = IatPatch::install(atRva<void**>(_base, offsets::kXInputGetCapabilitiesIat),
@@ -185,6 +226,26 @@ namespace splitscreen {
             viewportPos[0] = screenPos[0];
             viewportPos[1] = screenPos[1];
             return true;
+        }
+
+        /// @brief Resolves localized Flash strings using per-player controller vs keyboard glyph dictionaries.
+        [[nodiscard]] const char* translateForPlayer(const char* const* mainKey, const char* const* ctrlKey,
+                                                     bool hasCtrlKey, int playerId) const noexcept
+        {
+            if (!mainKey || !*mainKey)
+                return nullptr;
+
+            auto* returnKeyFlag = atRva<bool*>(_base, offsets::kGloballyReturnKeyIfMissing);
+            ScopedFlagReset flagGuard(returnKeyFlag);
+
+            const bool isAltController = resolveIsAltController(playerId);
+            void* translator = atRva<void*>(_base, offsets::kTranslator);
+            const auto translate = atRva<TranslatorTranslateFn>(_base, offsets::kTranslatorTranslate);
+
+            if (hasCtrlKey && ctrlKey && *ctrlKey)
+                (void)translate(translator, *ctrlKey, false, isAltController);
+
+            return translate(translator, *mainKey, false, isAltController);
         }
 
         /// @brief Handles XInputGetState via the owned VirtualPad.
@@ -286,6 +347,27 @@ namespace splitscreen {
             }
         }
 
+        [[nodiscard]] bool resolveIsAltController(int playerId) const noexcept
+        {
+            const int primary = _primaryPlayer.load();
+            const bool isSecondary = (primary >= 0) ? (playerId != primary) : (playerId > 0);
+
+            if (_virtualPad.routingPad0())
+                return isSecondary;
+
+            if (_playerCount.load() >= 2u && isSecondary)
+                return true;
+
+            void* input = *atRva<void**>(_base, offsets::kInput);
+            if (!input)
+                return false;
+
+            if (!virtualAt<IndexPtrFn>(input, offsets::kInputGetController)(input, playerId))
+                return false;
+
+            return !virtualAt<BoolFn>(input, offsets::kInputUsedPrimaryControllerLast)(input);
+        }
+
         // Executed under CrabeLoader's SEH guardedCall: holds no objects with non-trivial destructors.
         void tickGuarded(TickResult* result) noexcept
         {
@@ -293,6 +375,7 @@ namespace splitscreen {
             if (!players)
                 return;
             result->playerCount = *reinterpret_cast<unsigned*>(static_cast<char*>(players) + offsets::kPlayersCount);
+            _playerCount.store(result->playerCount);
             _primaryPlayer.store(atRva<PlayerIdFn>(_base, offsets::kPrimaryLocalPlayerId)(players));
 
             const int split = _pendingSplit.exchange(-1);
@@ -392,6 +475,18 @@ namespace splitscreen {
                 g_mapPositionOriginal(screen, screenPos, viewportPos, screenHandle);
         }
 
+        static const char* __cdecl flashGetTranslationDetour(const char* const* originalKey,
+                                                             const char* const* mainKey,
+                                                             const char* const* ctrlKey,
+                                                             bool hasCtrlKey, int playerId)
+        {
+            if (g_plugin)
+                return g_plugin->translateForPlayer(mainKey, ctrlKey, hasCtrlKey, playerId);
+            return g_flashGetTranslationOriginal
+                ? g_flashGetTranslationOriginal(originalKey, mainKey, ctrlKey, hasCtrlKey, playerId)
+                : nullptr;
+        }
+
         static DWORD WINAPI getStateDetour(DWORD index, XINPUT_STATE* state)
         {
             return g_plugin ? g_plugin->handleGetState(index, state) : ERROR_DEVICE_NOT_CONNECTED;
@@ -406,6 +501,7 @@ namespace splitscreen {
         std::uintptr_t _base = 0;
 
         std::atomic<int> _primaryPlayer{0};
+        std::atomic<unsigned> _playerCount{0u};
         std::atomic<int> _pendingJoin{-1};
         std::atomic<int> _pendingSplit{-1};
         int _pendingFrames = 0;
