@@ -1,0 +1,154 @@
+name: Release - Build & Publish to Nexus Mods
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag/version to build and package (e.g. v1.0.0)"
+        required: true
+        type: string
+      dry_run:
+        description: "Build & package only (skip Nexus Mods upload)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    name: Build, Release & Publish to Nexus Mods
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate version
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [[ "${EVENT_NAME}" == "release" ]]; then
+            TAG="${RELEASE_TAG}"
+            IS_DRY_RUN="false"
+          else
+            TAG="${INPUT_TAG}"
+            IS_DRY_RUN="${DRY_RUN:-true}"
+          fi
+
+          VER="${TAG#v}"
+          if [[ ! "${VER}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag must match vX.Y.Z or X.Y.Z (got '${TAG}')."
+            exit 1
+          fi
+
+          MOD_VER=$(node -p "require('./mod/mod.json').version")
+          if [[ "${MOD_VER}" != "${VER}" ]]; then
+            if [[ "${IS_DRY_RUN}" == "true" ]]; then
+              echo "::warning::mod/mod.json version (${MOD_VER}) does not match tag version (${VER})."
+            else
+              echo "::error::mod/mod.json version (${MOD_VER}) does not match release tag version (${VER}). Bump mod/mod.json before releasing."
+              exit 1
+            fi
+          fi
+
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VER}" >> "${GITHUB_OUTPUT}"
+          echo "dry_run=${IS_DRY_RUN}" >> "${GITHUB_OUTPUT}"
+          echo "zip_name=Splitscreen-${TAG}.zip" >> "${GITHUB_OUTPUT}"
+          echo "Prepared release metadata: tag=${TAG}, version=${VER}, dry_run=${IS_DRY_RUN}"
+
+      - name: Configure CMake (Win32)
+        run: cmake -S native -B native/build -A Win32
+
+      - name: Build splitscreen.asi (Release)
+        run: cmake --build native/build --config Release
+
+      - name: Package release zip and checksums
+        shell: bash
+        env:
+          ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
+        run: |
+          rm -rf dist
+          mkdir -p dist/package/mods/splitscreen
+
+          if [[ ! -f native/build/Release/splitscreen.asi ]]; then
+            echo "::error::native/build/Release/splitscreen.asi not found."
+            exit 1
+          fi
+
+          cp native/build/Release/splitscreen.asi dist/package/mods/splitscreen/
+          cp mod/main.lua mod/mod.json dist/package/mods/splitscreen/
+          cp README.md LICENSE dist/package/
+
+          (cd dist/package && 7z a "../${ZIP_NAME}" .)
+          (cd dist && sha256sum "${ZIP_NAME}" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Splitscreen-${{ steps.meta.outputs.tag }}
+          path: |
+            dist/${{ steps.meta.outputs.zip_name }}
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Attach assets to GitHub Release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          files: |
+            dist/${{ steps.meta.outputs.zip_name }}
+            dist/SHA256SUMS.txt
+
+      - name: Verify Nexus Mods configuration
+        if: steps.meta.outputs.dry_run != 'true'
+        shell: bash
+        env:
+          NEXUSMODS_API_KEY: ${{ secrets.NEXUSMODS_API_KEY }}
+          NEXUSMODS_MOD_ID: ${{ vars.NEXUSMODS_MOD_ID }}
+          NEXUSMODS_FILE_ID: ${{ vars.NEXUSMODS_FILE_ID }}
+        run: |
+          missing=0
+          if [[ -z "${NEXUSMODS_API_KEY}" ]]; then
+            echo "::error::Missing repository secret: NEXUSMODS_API_KEY"
+            missing=1
+          fi
+          if [[ -z "${NEXUSMODS_MOD_ID}" ]]; then
+            echo "::error::Missing repository variable: NEXUSMODS_MOD_ID"
+            missing=1
+          fi
+          if [[ -z "${NEXUSMODS_FILE_ID}" ]]; then
+            echo "::error::Missing repository variable: NEXUSMODS_FILE_ID"
+            missing=1
+          fi
+          exit "${missing}"
+
+      - name: Publish new version to Nexus Mods
+        if: steps.meta.outputs.dry_run != 'true'
+        uses: Nexus-Mods/upload-action@v1
+        with:
+          api_key: ${{ secrets.NEXUSMODS_API_KEY }}
+          mod_id: ${{ vars.NEXUSMODS_MOD_ID }}
+          file_id: ${{ vars.NEXUSMODS_FILE_ID }}
+          filename: dist/${{ steps.meta.outputs.zip_name }}
+          version: ${{ steps.meta.outputs.version }}
+          display_name: "Splitscreen ${{ steps.meta.outputs.tag }}"
+          category: main
+          changelog: ${{ github.event.release.body }}
+          archive_existing_version: "true"
+          update_mod_version: "true"
