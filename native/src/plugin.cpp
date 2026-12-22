@@ -120,7 +120,7 @@ namespace splitscreen {
     } // namespace
 
     class SplitscreenPlugin;
-    std::unique_ptr<SplitscreenPlugin> g_plugin;
+    extern std::unique_ptr<SplitscreenPlugin> g_plugin;
 
     /// @brief Owns all hooks, IAT patches, input routing state, and shared-value subscriptions (Rule of 0).
     class SplitscreenPlugin final {
@@ -517,6 +517,8 @@ namespace splitscreen {
         PluginHooks _hooks;
         ValueSubscription _valueSubscription;
     };
+
+    std::unique_ptr<SplitscreenPlugin> g_plugin;
 
 } // namespace splitscreen
 
